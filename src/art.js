@@ -246,7 +246,6 @@ ART.hero=function(c,p,t){
 function eye(c,x,y,r,col,look){ c.beginPath(); c.arc(x,y,r,0,7); c.fillStyle='#fff6e0'; c.fill(); ink(c,2); c.beginPath(); c.arc(x+(look||0)*r*0.35,y,r*0.55,0,7); c.fillStyle=col; c.fill(); c.beginPath(); c.arc(x+(look||0)*r*0.35,y,r*0.25,0,7); c.fillStyle='#000'; c.fill(); }
 ART.enemy=function(c,e,t){
   c.save(); const cx=e.x+e.w/2, by=e.y+e.h; c.translate(cx,by); c.scale(e.face,1);
-  if(e.flash>0){ c.filter='brightness(2.2) saturate(0.3)'; }
   const b=Math.sin(t*6+e.seed)*2; const k=e.type;
   if(k==='goblin'){ const lunge=e.state==='lunge'?1:0, wind=e.state==='wind'?1:0; const w=Math.sin(e.walk)*6;
     limb(c,-4,-20,-6+w*-1,-10,-6-w,0,6,'#4a6a2a'); limb(c,4,-20,6+w,-10,6+w,0,6,'#4a6a2a');
@@ -301,12 +300,13 @@ ART.enemy=function(c,e,t){
     c.beginPath(); c.moveTo(-12,-60); c.quadraticCurveTo(2,-92,16,-62); c.closePath(); c.fillStyle='#1a1028'; c.fill(); ink(c,3); c.fillStyle='#d06aff'; c.beginPath(); c.arc(6,-68,2.6,0,7); c.arc(12,-68,2,0,7); c.fill();
     const sw=e.state==='strike'?0.6:-0.6; c.save(); c.translate(16,-46); c.rotate(sw); c.beginPath(); c.moveTo(0,0); c.quadraticCurveTo(24,-10,38,6); c.quadraticCurveTo(22,0,0,6); c.closePath(); c.fillStyle='#b06aff'; c.fill(); ink(c,2.5); c.restore();
   }
+  if(e.flash>0){ c.save(); c.globalCompositeOperation='lighter'; c.globalAlpha=Math.min(0.65,e.flash*5); c.fillStyle='#ffffff'; c.beginPath(); c.ellipse(0,-e.h/2,e.w*0.65,e.h*0.58,0,0,7); c.fill(); c.restore(); }
   c.restore();
 };
 
 // ---------------- BOSSES ----------------
 ART.boss=function(c,B,t){
-  c.save(); const cx=B.x+B.w/2, by=B.y+B.h; c.translate(cx,by); c.scale(B.face,1); if(B.flash>0) c.filter='brightness(2) saturate(0.4)';
+  c.save(); const cx=B.x+B.w/2, by=B.y+B.h; c.translate(cx,by); c.scale(B.face,1);
   const b=Math.sin(t*2.5)*4; const p2=B.phase>=2;
   if(B.kind==='thornmaw'){ // giant thorn-plant beast
     const open=B.state==='spit'||B.state==='roar'?1:0.25+0.1*Math.sin(t*3);
@@ -363,6 +363,7 @@ ART.boss=function(c,B,t){
 };
 ART.enemyBolt=function(c,p,t){ c.save(); c.globalCompositeOperation='lighter';
   const col=p.color||'#b04aff'; const g=c.createRadialGradient(p.x,p.y,0,p.x,p.y,p.r*2.4); g.addColorStop(0,'#ffffff'); g.addColorStop(0.3,col); g.addColorStop(1,'rgba(0,0,0,0)'); c.fillStyle=g; c.beginPath(); c.arc(p.x,p.y,p.r*2.4,0,7); c.fill(); c.restore();
-  if(p.shape==='lance'||p.shape==='bone'||p.shape==='shard'){ c.save(); c.translate(p.x,p.y); c.rotate(Math.atan2(p.vy,p.vx)); c.beginPath(); c.moveTo(-p.r*2,-p.r*0.5); c.lineTo(p.r*2,0); c.lineTo(-p.r*2,p.r*0.5); c.closePath(); c.fillStyle=p.shape==='bone'?'#ece4c8':p.shape==='shard'?'#d6a0ff':'#cff6ff'; c.fill(); ink(c,2); c.restore(); }
+  if(p.shape==='lance'||p.shape==='bone'||p.shape==='shard'){ c.save(); c.translate(p.x,p.y); c.rotate(Math.atan2(p.vy,p.vx)); c.beginPath(); c.moveTo(-p.r*2,-p.r*0.5); c.lineTo(p.r*2,0); c.lineTo(-p.r*2,p.r*0.5); c.closePath(); c.fillStyle=p.shape==='bone'?'#ece4c8':p.shape==='shard'?'#d6a0ff':'#cff6ff'; c.fill(); ink(c,2); if(B.flash>0){ c.save(); c.globalCompositeOperation='lighter'; c.globalAlpha=Math.min(0.55,B.flash*4.5); c.fillStyle='#fff6d8'; c.beginPath(); c.ellipse(0,-B.h*0.5,B.w*0.58,B.h*0.54,0,0,7); c.fill(); c.restore(); }
+  c.restore(); }
 };
 })();

@@ -156,7 +156,7 @@ function updatePlayer(dt){
   for(const g of p.ghostTrail) g.t-=dt; p.ghostTrail=p.ghostTrail.filter(g=>g.t>0);
   updateScarf(p,dt);
   // safe ledge
-  if(p.onGround && !inSpikes(p)){ p.safeT+=dt; if(p.safeT>0.2){ const cx=p.x+p.w/2; const tx=Math.floor(cx/TS); const spikeNear=G.room.spikeRects.some(r=>Math.abs((r.x+r.w/2)-cx)<r.w/2+TS); if(!spikeNear) p.lastSafe={x:p.x,y:p.y}; } } else p.safeT=0;
+  if(p.onGround && !inSpikes(p)){ p.safeT+=dt; if(p.safeT>0.2){ const cx=p.x+p.w/2; const tx=Math.floor(cx/TS); const spikeNear=G.room.spikeRects.some(r=>Math.abs((r.x+r.w/2)-cx)<r.w/2+TS*1.8); if(!spikeNear) p.lastSafe={x:p.x,y:p.y}; } } else p.safeT=0;
   if(inSpikes(p) && p.inv<=0.0){ hurtPlayer(Math.round(st.maxHp*0.12),0,true); if(p.hp>0){ p.x=p.lastSafe.x; p.y=p.lastSafe.y; p.vx=0; p.vy=0; G.fade=0.6; } }
   // exits
   const R=G.room;
@@ -177,7 +177,7 @@ function attackHits(p,st){ let box; const cx=p.x+p.w/2; const reach=62+p.weapon*
   if(hitAny){ p.lux=Math.min(100,p.lux+7); if(p.attackDir==='down'){ p.vy=-720; p.canDouble=true; } }
 }
 function hurtPlayer(dmg,fromX,spike){ const p=G.player; if(p.inv>0 && !spike) return; if(G.screen!=='play') return; if(window.__ASHOON_GOD__) return;
-  p.hp=Math.max(0,p.hp-dmg); p.inv=spike?1.0:0.9; A.sfx('hurt'); G.shake=Math.max(G.shake,10); G.hitstop=0.06; floater(p.x+p.w/2,p.y-6,'-'+dmg,'#ff5a5a');
+  p.hp=Math.max(0,p.hp-dmg); p.inv=spike?1.0:0.9; A.sfx('hurt'); G.shake=Math.max(G.shake,10); G.hitstop=0; floater(p.x+p.w/2,p.y-6,'-'+dmg,'#ff5a5a');
   if(!spike){ const d=U.sign(p.x+p.w/2-fromX)||-p.face; p.vx=d*420; p.vy=-420; p.dashT=0; p.attackT=0; }
   P.burst(p.x+p.w/2,p.y+p.h/2,14,'#ff3a3a',220,{life:0.4,size:4});
   if(p.hp<=0) die(); }
@@ -193,7 +193,7 @@ function xpNeed(lv){ return Math.round(40*Math.pow(lv,1.35)); }
 function makeEnemy(type,x,y){ const d=EN[type]; const bio=1+0.32*(G.room?G.room.biome:0); const e={type,x:x-d.w/2,y:d.fly?y:y-d.h,w:d.w,h:d.h,vx:0,vy:0,face:-1,hp:Math.round(d.hp*bio),max:Math.round(d.hp*bio),dmg:Math.round(d.dmg*(1+0.22*(G.room?G.room.biome:0))),
   state:type==='mimic'?'idle':'patrol',t:Math.random()*2,flash:0,seed:Math.random()*10,walk:0,homeX:x,homeY:y,fly:!!d.fly,spd:d.spd,xp:d.xp,sh:d.sh,kb:0,charge:0,lookX:0}; return e; }
 function damageEnemy(e,dmg,dir){ dmg=Math.round(dmg*U.rand(0.9,1.1)); e.hp-=dmg; e.flash=0.12; e.kb=dir*(e.type==='orc'?140:300); if(!e.fly) e.vy=Math.min(e.vy,-160); if(e.type==='mimic'&&e.state==='idle') e.state='chase';
-  floater(e.x+e.w/2,e.y-4,String(dmg),'#fff1c0'); A.sfx('hit'); G.hitstop=Math.max(G.hitstop,0.045); G.shake=Math.max(G.shake,4);
+  floater(e.x+e.w/2,e.y-4,String(dmg),'#fff1c0'); A.sfx('hit'); G.hitstop=0; G.shake=Math.max(G.shake,4);
   P.burst(e.x+e.w/2,e.y+e.h/2,12,'#ffe7a0',320,{life:0.25,size:3,shape:'l',glow:true});
   if(e.hp<=0){ e.dead=true; A.sfx('enemydie'); P.burst(e.x+e.w/2,e.y+e.h/2,26,e.type==='stalker'||e.type==='eye'?'#b06aff':'#d8d0c0',260,{life:0.6,size:5,g:300});
     gainXp(e.xp); for(let i=0;i<e.sh;i++) G.pickups.push({kind:'shard',x:e.x+e.w/2,y:e.y+e.h/2,vx:U.rand(-160,160),vy:U.rand(-420,-220),bob:0});
@@ -244,7 +244,7 @@ G.slashes=[];
 function makeBoss(kind,x,y){ const d=BOSSES[kind]; const B={kind,d,x:x-d.w/2,y:y-d.h-(d.flying?120:0),w:d.w,h:d.h,vx:0,vy:0,hp:d.hp,max:d.hp,phase:1,state:'idle',t:0,face:-1,active:false,dead:false,flash:0,flying:!!d.flying,cycle:0,alpha:1,lookX:0,
   hb(){ return {x:this.x+this.w*0.1,y:this.y,w:this.w*0.8,h:this.h}; } }; B.home={x:B.x,y:B.y}; return B; }
 function floorY(){ return groundY(G.room,Math.floor(G.room.w/2)); }
-function damageBoss(dmg,dir){ const B=G.boss; if(!B||B.dead) return; dmg=Math.round(dmg*U.rand(0.9,1.1)); B.hp-=dmg; B.flash=0.1; floater(B.x+B.w/2+U.rand(-30,30),B.y+20,String(dmg),'#ffe9a8',26); A.sfx('hit'); G.hitstop=Math.max(G.hitstop,0.045); G.shake=Math.max(G.shake,5);
+function damageBoss(dmg,dir){ const B=G.boss; if(!B||B.dead) return; dmg=Math.round(dmg*U.rand(0.9,1.1)); B.hp-=dmg; B.flash=0.1; floater(B.x+B.w/2+U.rand(-30,30),B.y+20,String(dmg),'#ffe9a8',26); A.sfx('hit'); G.hitstop=0; G.shake=Math.max(G.shake,5);
   P.burst(B.x+B.w/2-dir*B.w*0.3,B.y+B.h/2,14,'#ffe7a0',360,{life:0.3,size:3,shape:'l',glow:true}); if(B.hp<=0) killBoss(); }
 function killBoss(){ const B=G.boss, sv=G.save; B.dead=true; B.hp=0; G.bossLock=false; sv.bosses[B.kind]=true; if(B.d.unlock) sv.abilities[B.d.unlock]=true; G.eshots=[]; G.hazards=[]; for(const e of G.enemies){ if(e.summoned) e.dead=true; }
   A.sfx('roar'); setTimeout(()=>A.sfx('boom'),300); G.shake=24; for(let i=0;i<5;i++) P.burst(B.x+B.w/2+U.rand(-60,60),B.y+B.h/2+U.rand(-60,60),40,i%2?'#ffd56a':(B.kind==='tyrant'?'#c06aff':'#ff8a3a'),420,{life:1.2,size:6,glow:true});
@@ -363,7 +363,7 @@ function drawAmbient(){ c.save(); c.globalCompositeOperation='lighter'; for(cons
 function step(dt,first){
   if(!first) FI={};
   G.t+=dt;
-  if(G.hitstop>0){ G.hitstop-=dt; P.update(dt*0.3); return; }
+  if(G.hitstop>0){ G.hitstop=Math.max(0,G.hitstop-dt); }
   const roomBefore=G.room; updatePlayer(dt); if(G.room!==roomBefore||G.screen!=='play') return;
   for(const e of G.enemies) if(!e.dead) updateEnemy(e,dt); G.enemies=G.enemies.filter(e=>!e.dead);
   if(G.boss) updateBoss(G.boss,dt);
@@ -428,7 +428,7 @@ function render(){
   if(G.boss && !G.boss.dead){ c.save(); c.globalAlpha=G.boss.alpha; ART.boss(c,G.boss,t); c.restore(); if(G.boss.beam) drawBeam(G.boss.beam,t); }
   // player
   const p=G.player;
-  for(const g of p.ghostTrail){ c.save(); c.globalAlpha=g.t*1.6; c.filter='brightness(0) invert(0.8) sepia(1) hue-rotate(160deg) saturate(3)'; ART.hero(c,Object.assign({},p,{x:g.x,y:g.y,face:g.face,attackT:0,scarf:null}),t); c.restore(); }
+  for(const g of p.ghostTrail){ c.save(); c.globalCompositeOperation='lighter'; c.globalAlpha=g.t*1.1; ART.hero(c,Object.assign({},p,{x:g.x,y:g.y,face:g.face,attackT:0,scarf:null}),t); c.restore(); }
   if(!(p.inv>0 && G.screen==='play' && Math.floor(G.t*20)%2===0 && p.dashT<=0)) ART.hero(c,p,t);
   if(p.healT>0){ c.save(); c.globalCompositeOperation='lighter'; c.strokeStyle='rgba(120,255,150,'+p.healT+')'; c.lineWidth=3; c.beginPath(); c.ellipse(p.x+p.w/2,p.y+p.h-4,30+(0.6-p.healT)*40,8,0,0,7); c.stroke(); c.restore(); }
   for(const s of G.slashes) drawSlash(s,p);
