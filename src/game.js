@@ -5,6 +5,7 @@ const TS=48, VW=1280, VH=720;
 const GRAV=2500, JUMP_V=930, DJUMP_V=840, RUN=340, ACC=3600, AIR_ACC=2600, FRICT=3200, MAXFALL=1100;
 const COYOTE=0.12, BUFFER=0.12, ATK_BUF=0.12, WALL_DAMP=0.11, WALL_JUMP_T=0.28, DASH_T=0.18, DASH_V=880, DASH_CD=0.55;
 const WALL_SLIDE_V=135, WALL_COYOTE=0.15, WALL_LOCK=0.12, DRAUGHT_START=2, DRAUGHT_MAX=3, DEATH_AUTO=3.2, DEATH_SKIP=1.2, REVIVE_FADE=0.45;
+const LUX_COST=30, HEAL_CHAN=1.5, HEAL_PCT=0.40, LUX_PER_HIT=10, LUX_TRICKLE=1.5; // shared Lux pool: Lux Bolt and Focus Heal cost the same
 const I=window.Input, A=window.Audio2, P=window.Particles;
 const cv=document.getElementById('game'); const c=cv.getContext('2d'); I.bindCanvas(cv);
 let K=1;
@@ -25,7 +26,7 @@ const EN={ goblin:{hp:32,dmg:12,w:34,h:58,xp:10,sh:1,spd:90}, bat:{hp:18,dmg:9,w
 const ECODE={g:'goblin',b:'bat',e:'eye',m:'mimic',s:'skeleton',o:'orc',w:'wraith',v:'stalker'};
 
 const G = window.G = { screen:'title', room:null, roomIdx:0, enemies:[], boss:null, shots:[], eshots:[], hazards:[], pickups:[], props:[], floaters:[], banner:null, toast:null, dialog:null, paused:false, map:false,
-  cam:{x:0,y:0,look:0}, fx:[], shake:0, hitstop:0, t:0, save:null, fade:0, deadT:0, creditsT:0, pauseSel:0, prompt:null, ambient:[], bossLock:false };
+  cam:{x:0,y:0,look:0,lookY:0}, fx:[], shake:0, hitstop:0, t:0, save:null, fade:0, deadT:0, creditsT:0, pauseSel:0, prompt:null, ambient:[], bossLock:false };
 
 // ---------------- SAVE ----------------
 const SAVE_KEY='ashoon_hd_save_v1';
@@ -35,28 +36,39 @@ function readSave(){ try{ const s=JSON.parse(localStorage.getItem(SAVE_KEY)); re
 
 // ---------------- ROOM BUILD ----------------
 function buildRoom(idx){
-  const spec=ROOMS[idx]; const H=15; const R={ idx, spec, id:spec.id, name:spec.name, biome:spec.biome, w:spec.w, h:H, grid:[], planks:spec.planks||[], spikesW:[], spikeRects:[], boss:spec.boss };
-  for(let y=0;y<H;y++){ R.grid.push(new Array(spec.w).fill(0)); }
-  R.surf=new Array(spec.w).fill(H);
-  for(const s of spec.segs){ for(let x=s[0];x<=s[1];x++){ for(let y=H-s[2];y<H;y++) R.grid[y][x]=1; R.surf[x]=H-s[2]; } }
-  for(const b of (spec.blocks||[])) for(let y=b[1];y<=b[3];y++) for(let x=b[0];x<=b[2];x++) R.grid[y][x]=1;
-  for(const sp of (spec.spikes||[])){ const y=R.surf[sp[0]]*TS; R.spikesW.push({x:sp[0]*TS,y,w:(sp[1]-sp[0]+1)*TS}); R.spikeRects.push({x:sp[0]*TS+4,y:y-18,w:(sp[1]-sp[0]+1)*TS-8,h:18}); }
+  const spec=ROOMS[idx]; let W=spec.w, H=spec.h||15, grid=[];
+  const lv=spec.ldtk?window.LDTK_LEVELS[spec.ldtk]:null; const pad=spec.pad||[0,0,0,0];
+  if(lv){ W=lv.w+pad[0]+pad[1]; H=lv.h; for(let y=0;y<H;y++){ const row=new Array(W).fill(0); for(let x=0;x<lv.w;x++) if(lv.rows[y][x]!=='.') row[x+pad[0]]=1;
+      for(let x=0;x<pad[0];x++) if(y>=pad[2]) row[x]=1; for(let x=W-pad[1];x<W;x++) if(y>=pad[3]) row[x]=1; grid.push(row); } }
+  else for(let y=0;y<H;y++) grid.push(new Array(W).fill(0));
+  const off=lv?0:H-15; // legacy rows were authored for a 15-row room; shift them down in taller rooms
+  const R={ idx, spec, id:spec.id, name:spec.name, biome:spec.biome, w:W, h:H, grid, planks:[], spikesW:[], spikeRects:[], boss:spec.boss, ldtk:spec.ldtk||null };
+  R.surf=new Array(W).fill(H);
+  for(const s of (spec.segs||[])){ for(let x=s[0];x<=s[1];x++){ for(let y=H-s[2];y<H;y++) R.grid[y][x]=1; R.surf[x]=H-s[2]; } }
+  for(const b of (spec.blocks||[])) for(let y=b[1]+off;y<=b[3]+off;y++) for(let x=b[0];x<=b[2];x++) R.grid[y][x]=1;
+  for(const b of (spec.xblocks||[])) for(let y=b[1];y<=b[3];y++) for(let x=b[0];x<=b[2];x++) R.grid[y][x]=1;
+  for(const b of (spec.carve||[])) for(let y=b[1];y<=b[3];y++) for(let x=b[0];x<=b[2];x++) R.grid[y][x]=0;
+  if(lv||!spec.segs){ for(let x=0;x<W;x++){ let f=H; for(let y=H;y>=2;y--){ const sol=y>=H||R.grid[y][x]===1; if(sol && !R.grid[y-1][x] && !R.grid[y-2][x]){ f=y; break; } } R.surf[x]=f; } }
+  for(const p of (spec.planks||[])) R.planks.push([p[0],p[1],p[2]+off]); for(const p of (spec.xplanks||[])) R.planks.push(p.slice());
+  const addSpikes=(x0,x1,row)=>{ const y=row*TS; R.spikesW.push({x:x0*TS,y,w:(x1-x0+1)*TS}); R.spikeRects.push({x:x0*TS+4,y:y-18,w:(x1-x0+1)*TS-8,h:18}); };
+  for(const sp of (spec.spikes||[])) addSpikes(sp[0],sp[1],R.surf[sp[0]]); for(const sp of (spec.xspikes||[])) addSpikes(sp[0],sp[1],sp[2]);
   R.plankRows={}; for(const p of R.planks) for(let x=p[0];x<=p[1];x++) R.plankRows[x+','+p[2]]=1;
-  R.ents=spec.ents;
+  R.ents=(spec.ents||[]).map(e=>{ const n=e.slice(); if(n[2]!=null) n[2]+=off; return n; }).concat((spec.xents||[]).map(e=>e.slice()));
+  R.entryL=spec.entryL!=null?spec.entryL:R.surf[0]; R.entryR=spec.entryR!=null?spec.entryR:R.surf[W-1];
   return R;
 }
 const ROOM_CACHE=[]; function roomData(i){ if(!ROOM_CACHE[i]) ROOM_CACHE[i]=buildRoom(i); return ROOM_CACHE[i]; }
 function groundY(R,tx,fromRow){ for(let y=fromRow||0;y<R.h;y++){ if(R.grid[y][tx]===1) return y*TS; } return R.h*TS; }
 
 function solidAt(tx,ty){ const R=G.room; if(ty<0) return false; if(ty>=R.h) return true;
-  if(tx<0) return !(R.idx>0 && !G.bossLock); if(tx>=R.w) return !(R.idx<ROOMS.length-1 && !G.bossLock && !(R.boss && !G.save.bosses[R.boss])); return R.grid[ty][tx]===1; }
+  if(tx<0) return G.simOpen?false:!(R.idx>0 && !G.bossLock); if(tx>=R.w) return G.simOpen?false:!(R.idx<ROOMS.length-1 && !G.bossLock && !(R.boss && !G.save.bosses[R.boss])); return R.grid[ty][tx]===1; }
 
 function loadRoom(idx, entry){ // entry: 'left' | 'right' | {x,y} | 'spawn'
   const R=roomData(idx); G.room=R; G.roomIdx=idx; G.enemies=[]; G.shots=[]; G.eshots=[]; G.hazards=[]; G.pickups=[]; G.props=[]; G.boss=null; G.bossLock=false; G.dialog=null;
   if(!R.cache || R.cacheK!==K){ R.cache=ART.buildTerrain(R,K); R.cacheK=K; }
   const sv=G.save; sv.visited[R.id]=true;
   let spawn=null;
-  for(const e of R.ents){ const [t,x,row]=e; const px=x*TS+TS/2; const gy=row!=null? row*TS+TS : groundY(R,x);
+  for(const e of R.ents){ const [t,x,row]=e; const px=x*TS+TS/2; const gy=row!=null? row*TS+TS : R.surf[x]*TS;
     if(t==='P'){ spawn={x:px,y:gy}; continue; }
     if(ECODE[t]){ const d=EN[ECODE[t]]; G.enemies.push(makeEnemy(ECODE[t],px,row!=null?row*TS:gy)); continue; }
     if(t==='*'){ const key=R.id+':'+x+':'+row; if(!sv.taken[key]) G.pickups.push({kind:'shard',x:px,y:(row!=null?row*TS+TS/2:gy-40),key,bob:Math.random()*6,fixed:true}); continue; }
@@ -66,22 +78,23 @@ function loadRoom(idx, entry){ // entry: 'left' | 'right' | {x,y} | 'spawn'
     G.props.push({type:t,x:px,y:gy,h:t==='R'?190+((x*37)%60):0});
   }
   const p=G.player; const bw=BIOMES[R.biome];
-  if(entry==='left'){ p.x=TS*0.6; p.y=groundY(R,0)-p.h; p.face=1; }
-  else if(entry==='right'){ p.x=R.w*TS-TS*0.6-p.w; p.y=groundY(R,R.w-1)-p.h; p.face=-1; }
+  if(entry==='left'){ p.x=TS*0.6; p.y=R.entryL*TS-p.h; p.face=1; }
+  else if(entry==='right'){ p.x=R.w*TS-TS*0.6-p.w; p.y=R.entryR*TS-p.h; p.face=-1; }
   else if(entry && typeof entry==='object'){ p.x=entry.x-p.w/2; p.y=entry.y-p.h; }
   else { p.x=spawn.x-p.w/2; p.y=spawn.y-p.h; }
-  p.vx=0; p.vy=0; p.onGround=true; p.lastSafe={x:p.x,y:p.y}; resetScarf(p);
-  G.cam.look=p.face*80; G.cam.x=U.clamp(p.x+p.w/2-VW/2+G.cam.look,0,R.w*TS-VW); G.cam.y=0; G.fx=[];
+  p.vx=0; p.vy=0; p.onGround=true; p.lastSafe={x:p.x,y:p.y}; p.healChan=-1; resetScarf(p);
+  G.cam.look=p.face*80; G.cam.x=U.clamp(p.x+p.w/2-VW/2+G.cam.look,0,Math.max(0,R.w*TS-VW)); G.cam.lookY=0; G.cam.y=camTargetY(R,p); G.fx=[];
   if(!sv.biomesSeen[R.biome]){ sv.biomesSeen[R.biome]=true; G.banner={chapter:bw.chapter,title:bw.name,sub:bw.sub,t:0,dur:4}; }
   else if(!(G.banner && G.banner.t<G.banner.dur)) G.toast={text:R.name,t:0,dur:2.2};
   A.playMusic(G.boss? bw.music : bw.music);
   initAmbient(); writeSave();
 }
 
+function camTargetY(R,p){ return U.clamp(p.y+p.h/2-VH*0.56+(G.cam.lookY||0),0,Math.max(0,R.h*TS-VH)); }
 // ---------------- PLAYER ----------------
-function stats(){ const s=G.save, r=RACES[s.race]; return { maxHp:Math.round((100+(s.lv-1)*14)*r.hp), atk:Math.round((WEAPON_DMG[s.weapon]+(s.lv-1)*2)*r.atk), luxMax:100, luxRegen:5*r.lux }; }
+function stats(){ const s=G.save, r=RACES[s.race]; return { maxHp:Math.round((100+(s.lv-1)*14)*r.hp), atk:Math.round((WEAPON_DMG[s.weapon]+(s.lv-1)*2)*r.atk), luxMax:100, luxRegen:LUX_TRICKLE*r.lux }; }
 function makePlayer(){ const st=stats(); return { x:0,y:0,w:28,h:80,vx:0,vy:0,face:1,onGround:false,coyote:0,buffer:0,jumpHeld:false,canDouble:true,dropT:0,
-  hp:st.maxHp, hpTrail:st.maxHp, lux:100, inv:0, dashT:0, dashCd:0, dashDir:1, attackT:0, attackDur:0.26, attackCd:0, combo:0, comboT:0, attackDir:'side', hitSet:null, castT:0, healT:0,
+  hp:st.maxHp, hpTrail:st.maxHp, lux:100, inv:0, dashT:0, dashCd:0, dashDir:1, attackT:0, attackDur:0.26, attackCd:0, combo:0, comboT:0, attackDir:'side', hitSet:null, castT:0, healT:0, healChan:-1,
   race:G.save.race, weapon:G.save.weapon, anim:{run:0,phase:0}, scarf:null, lastSafe:null, safeT:0, landT:0, wasGround:false, ghostTrail:[], wallSlide:false, wallDir:0, wallCoyote:0, wallLock:0, wallDamp:0, wallJumpT:0, wallStick:0, squashX:1, squashY:1, atkBuf:0, stepT:0 }; }
 function resetScarf(p){ p.scarf=[]; for(let i=0;i<9;i++) p.scarf.push({x:p.x+p.w/2-p.face*i*6,y:p.y+22,px:p.x+p.w/2-p.face*i*6,py:p.y+22}); }
 function updateScarf(p,dt){ if(!p.scarf) resetScarf(p); const s=p.scarf; const sc=(ART.RACE_LOOK[p.race].big?1.12:1)*ART.HS; s[0].x=p.x+p.w/2-p.face*7*sc; s[0].y=p.y+p.h-58*sc+(p.dashT>0?4:0);
@@ -121,6 +134,13 @@ function updatePlayer(dt){
   if(FI.attack) p.atkBuf=ATK_BUF; else p.atkBuf=Math.max(0,p.atkBuf-dt);
   const ground=onGroundCheck(p,p.dropT>0); p.onGround=!!ground && p.vy>=0;
   if(p.onGround){ p.coyote=COYOTE; p.canDouble=true; } else p.coyote=Math.max(0,p.coyote-dt);
+  // FOCUS HEAL: [Q] starts a 1.5s channel; any move/jump/dash/attack/Lux Bolt, leaving the ground or taking damage cancels it
+  if(p.healChan>=0){
+    if(frozen || L || Rr || FI.jump || FI.dash || FI.attack || FI.lux || !p.onGround || p.dashT>0){ cancelHeal(p); }
+    else { p.healChan+=dt; p.vx*=Math.pow(0.0001,dt); if(Math.abs(p.vx)<4) p.vx=0;
+      if(Math.random()<dt*26){ const a=Math.random()*Math.PI*2; P.add({x:p.x+p.w/2+Math.cos(a)*38,y:p.y+p.h*0.9,vx:Math.cos(a)*-10,vy:-U.rand(70,150),life:0.9,max:0.9,size:U.rand(2,3.6),color:Math.random()<0.5?'#ffd56a':'#ff9a3a',glow:true,drag:0.97}); }
+      if(p.healChan>=HEAL_CHAN) finishHeal(p,st); } }
+  else if(FI.heal && !frozen){ startHeal(p,st,L||Rr); }
   p.wallDamp=Math.max(0,p.wallDamp-dt); p.wallCoyote=Math.max(0,p.wallCoyote-dt); p.wallJumpT=Math.max(0,p.wallJumpT-dt); p.wallStick=Math.max(0,p.wallStick-dt); p.wallLock=0;
   // Forgiving wall feelers: 6px either side of the hitbox, sampling the middle + upper body (low ledge lips don't count).
   const fy=p.y+8, fh=p.h*0.66;
@@ -174,26 +194,37 @@ function updatePlayer(dt){
     G.slashes.push({x:p.x+p.w/2,y:p.y+p.h/2,face:p.face,dir:p.attackDir,combo:p.combo,t:0,tier:sv.weapon}); if(p.onGround && p.attackDir==='side') p.vx+=p.face*90; }
   if(p.attackT>0){ p.attackT-=dt; const el=p.attackDur-p.attackT; if(el>0.03 && el<0.17) attackHits(p,st); }
   // lux bolt
-  if(FI.lux && !frozen && p.lux>=22 && p.castT<=0){ p.lux-=22; p.castT=0.3; A.sfx('lux'); const big=sv.abilities.nova;
+  if(FI.lux && !frozen && p.castT<=0 && p.lux<LUX_COST){ noLux(p); }
+  if(FI.lux && !frozen && p.lux>=LUX_COST && p.castT<=0){ p.lux-=LUX_COST; p.castT=0.3; A.sfx('lux'); const big=sv.abilities.nova;
     G.shots.push({x:p.x+p.w/2+p.face*24,y:p.y+26,vx:p.face*900,vy:0,r:11,dmg:Math.round(st.atk*1.6),life:1.2,kind:'bolt',hit:new Set()});
     if(big){ A.sfx('nova'); G.shots.push({x:p.x+p.w/2,y:p.y+p.h/2,vx:0,vy:0,r:30,grow:620,dmg:Math.round(st.atk*1.2),life:0.45,kind:'nova',hit:new Set()}); } }
-  // heal
-  if(FI.heal && !frozen && sv.draughts>0 && p.hp<st.maxHp && p.healT<=0){ sv.draughts--; p.healT=0.6; p.hp=Math.min(st.maxHp,p.hp+Math.round(st.maxHp*0.45)); A.sfx('drink'); floater(p.x+p.w/2,p.y-10,'+'+Math.round(st.maxHp*0.45),'#7dff9a');
-    for(let i=0;i<34;i++){ const a=i/34*Math.PI*2; P.add({x:p.x+p.w/2+Math.cos(a)*30,y:p.y+p.h/2+Math.sin(a)*36,vx:-Math.sin(a)*90,vy:-60-Math.random()*60,life:0.9,max:0.9,size:4,color:i%2?'#7dff9a':'#d6ffe0',glow:true,drag:0.95}); } writeSave(); }
   // animation
   p.anim.run=U.lerp(p.anim.run, Math.abs(p.vx)>30&&p.onGround?1:0, Math.min(1,dt*12)); p.anim.phase+=dt*Math.abs(p.vx)/22;
   for(const g of p.ghostTrail) g.t-=dt; p.ghostTrail=p.ghostTrail.filter(g=>g.t>0);
   updateScarf(p,dt);
   // safe ledge
   if(p.onGround && !inSpikes(p)){ p.safeT+=dt; if(p.safeT>0.2){ const cx=p.x+p.w/2; const tx=Math.floor(cx/TS); const spikeNear=G.room.spikeRects.some(r=>Math.abs((r.x+r.w/2)-cx)<r.w/2+TS*1.8); if(!spikeNear) p.lastSafe={x:p.x,y:p.y}; } } else p.safeT=0;
-  if(inSpikes(p) && p.inv<=0.0){ hurtPlayer(Math.round(st.maxHp*0.12),0,true); if(p.hp>0){ p.x=p.lastSafe.x; p.y=p.lastSafe.y; p.vx=0; p.vy=0; G.fade=0.6; } }
+  if(inSpikes(p) && !window.__ASHOON_GOD__){ spikeDeath(p); return; }
   // exits
   const R=G.room;
   if(p.x+p.w>R.w*TS-1 && R.idx<ROOMS.length-1 && !G.bossLock){ loadRoom(R.idx+1,'left'); return; }
   if(p.x<1 && R.idx>0 && !G.bossLock){ loadRoom(R.idx-1,'right'); return; }
-  if(p.y>R.h*TS+200){ p.x=p.lastSafe.x; p.y=p.lastSafe.y; p.vy=0; }
+  if(p.y>R.h*TS+200){ if(window.__ASHOON_GOD__){ p.x=p.lastSafe.x; p.y=p.lastSafe.y; p.vy=0; } else { p.hp=0; die(); } }
 }
 function inSpikes(p){ return G.room.spikeRects.some(r=>U.overlap(p,r)); }
+function spikeDeath(p){ if(G.screen!=='play') return; p.healChan=-1; p.hp=0; p.vx=0; p.vy=Math.min(p.vy,0); A.sfx('hurt'); G.shake=Math.max(G.shake,16); floater(p.x+p.w/2,p.y-6,'IMPALED','#ff5a5a',26);
+  P.burst(p.x+p.w/2,p.y+p.h*0.8,30,'#ff3a3a',300,{life:0.6,size:4,g:400}); die(); }
+function noLux(p){ if((p.noLuxT||0)>G.t) return; p.noLuxT=G.t+0.6; A.sfx('fizzle'); floater(p.x+p.w/2,p.y-12,'Need '+LUX_COST+' Lux','#9fdfff',18); G.luxDeny=0.5; }
+function startHeal(p,st,moving){
+  if(p.hp>=st.maxHp){ if((p.noLuxT||0)<=G.t){ p.noLuxT=G.t+0.6; floater(p.x+p.w/2,p.y-12,'HP full','#d6ffe0',18); } return; }
+  if(p.lux<LUX_COST){ noLux(p); return; }
+  if(!p.onGround || moving || p.dashT>0 || p.attackT>0){ if((p.noLuxT||0)<=G.t){ p.noLuxT=G.t+0.6; floater(p.x+p.w/2,p.y-12,'Stand still to heal','#ffe7a0',18); A.sfx('fizzle'); } return; }
+  p.healChan=0; p.vx=0; A.sfx('focus'); }
+function cancelHeal(p){ if(p.healChan<0) return; p.healChan=-1; A.sfx('fizzle'); floater(p.x+p.w/2,p.y-12,'Heal interrupted','#ffb0a0',17);
+  P.burst(p.x+p.w/2,p.y+p.h*0.6,12,'#8a7a6a',120,{life:0.35,size:3}); }
+function finishHeal(p,st){ p.healChan=-1; p.lux-=LUX_COST; const h=Math.min(st.maxHp-p.hp,Math.round(st.maxHp*HEAL_PCT)); p.hp=Math.min(st.maxHp,p.hp+Math.round(st.maxHp*HEAL_PCT)); p.healT=0.6; A.sfx('heal');
+  floater(p.x+p.w/2,p.y-10,'+'+h,'#7dff9a',26); G.lastHeal={hp:h,t:G.t};
+  for(let i=0;i<40;i++){ const a=i/40*Math.PI*2; P.add({x:p.x+p.w/2+Math.cos(a)*30,y:p.y+p.h/2+Math.sin(a)*38,vx:-Math.sin(a)*100,vy:-70-Math.random()*70,life:0.9,max:0.9,size:4,color:i%2?'#ffd56a':'#fff3c0',glow:true,drag:0.95}); } }
 function attackHits(p,st){ let box; const cx=p.x+p.w/2; const reach=62+p.weapon*6;
   if(p.attackDir==='up') box={x:cx-36,y:p.y-62,w:72,h:80}; else if(p.attackDir==='down') box={x:cx-34,y:p.y+p.h-10,w:68,h:70};
   else box={x:p.face>0?cx:cx-reach-12,y:p.y-6,w:reach+12,h:p.h};
@@ -203,15 +234,16 @@ function attackHits(p,st){ let box; const cx=p.x+p.w/2; const reach=62+p.weapon*
   if(G.boss && !G.boss.dead && G.boss.active && !p.hitSet.has(G.boss) && U.overlap(box,G.boss.hb())){ p.hitSet.add(G.boss); damageBoss(dmg,p.face); hitAny=true; }
   // break enemy shots
   for(const s of G.eshots){ if(!s.dead && s.breakable!==false && U.dist(s.x,s.y,box.x+box.w/2,box.y+box.h/2)<box.w*0.7){ s.dead=true; P.burst(s.x,s.y,8,'#e0b0ff',150,{life:0.3,glow:true}); } }
-  if(hitAny){ p.lux=Math.min(100,p.lux+7); G.shake=Math.max(G.shake,3.5); if(p.attackDir==='down'){ p.vy=-720; p.canDouble=true; } else if(p.attackDir==='side' && p.onGround){ p.vx-=p.face*140; } }
+  if(hitAny){ p.lux=Math.min(100,p.lux+LUX_PER_HIT); G.shake=Math.max(G.shake,3.5); if(p.attackDir==='down'){ p.vy=-720; p.canDouble=true; } else if(p.attackDir==='side' && p.onGround){ p.vx-=p.face*140; } }
 }
 function hurtPlayer(dmg,fromX,spike){ const p=G.player; if(p.inv>0 && !spike) return; if(G.screen!=='play') return; if(window.__ASHOON_GOD__) return;
+  if(p.healChan>=0) cancelHeal(p);
   p.hp=Math.max(0,p.hp-dmg); p.inv=spike?1.0:0.9; A.sfx('hurt'); G.shake=Math.max(G.shake,10); G.hitstop=0; floater(p.x+p.w/2,p.y-6,'-'+dmg,'#ff5a5a');
   if(!spike){ const d=U.sign(p.x+p.w/2-fromX)||-p.face; p.vx=d*420; p.vy=-420; p.dashT=0; p.attackT=0; }
   P.burst(p.x+p.w/2,p.y+p.h/2,14,'#ff3a3a',220,{life:0.4,size:4});
   if(p.hp<=0) die(); }
 function die(){ if(G.screen==='dead') return; const p=G.player; G.screen='dead'; G.deadT=0; G.reviving=false; G.reviveT=0; G.reviveBanner=null; G.hitstop=0;
-  p.dashT=0; p.attackT=0; p.healT=0; p.castT=0; p.wallSlide=false; p.ghostTrail=[]; G.toast=null; G.cpBanner=null; G.bossIntro=null; G.prompt=null; G.shake=Math.max(G.shake,12); A.sfx('roar');
+  p.dashT=0; p.attackT=0; p.healT=0; p.healChan=-1; p.castT=0; p.wallSlide=false; p.ghostTrail=[]; G.toast=null; G.cpBanner=null; G.bossIntro=null; G.prompt=null; G.shake=Math.max(G.shake,12); A.sfx('roar');
   const cx=p.x+p.w/2, cy=p.y+p.h/2; P.burst(cx,cy,40,'#ff6a3a',320,{life:1.1,size:5,glow:true,g:-60,drag:0.96}); P.burst(cx,cy,26,'#ffd56a',220,{life:1.4,size:4,glow:true,g:-120,drag:0.97}); }
 // While dead the world keeps breathing (camera, ambient, particles, idle anims) — never a hard freeze.
 function updateDead(dt){ G.deadT+=dt; G.t+=dt; const p=G.player, R=G.room;
@@ -225,7 +257,7 @@ function updateDead(dt){ G.deadT+=dt; G.t+=dt; const p=G.player, R=G.room;
   for(const s of G.slashes) s.t+=dt; G.slashes=G.slashes.filter(s=>s.t<0.22);
   for(const f of G.fx) f.t+=dt; if(G.fx.length) G.fx=G.fx.filter(f=>f.t<f.dur);
   P.update(dt);
-  const tx=U.clamp(p.x+p.w/2-VW/2,0,Math.max(0,R.w*TS-VW)); G.cam.x+=(tx-G.cam.x)*Math.min(1,dt*3);
+  const tx=U.clamp(p.x+p.w/2-VW/2,0,Math.max(0,R.w*TS-VW)); G.cam.x+=(tx-G.cam.x)*Math.min(1,dt*3); G.cam.y+=(camTargetY(R,p)-G.cam.y)*Math.min(1,dt*3);
   if(!G.reviving){ const skip=G.deadT>DEATH_SKIP && (I.hit('confirm')||I.hit('jump')||I.hit('attack'));
     if(skip || G.deadT>DEATH_AUTO){ G.reviving=true; G.reviveT=0; } }
   else { G.reviveT+=dt; if(G.reviveT>=REVIVE_FADE) respawn(); } }
@@ -233,7 +265,7 @@ function respawn(){ const sv=G.save; const p=G.player; const st=stats();
   G.screen='play'; G.reviving=false; G.reviveT=0; G.bossIntro=null; G.banner=null; G.slashes=[]; P.list.length=0;
   const idx=sv.cp?ROOMS.findIndex(r=>r.id===sv.cp.room):-1;
   if(idx>=0) loadRoom(idx,{x:sv.cp.x+(sv.cp.start?0:40),y:sv.cp.y}); else loadRoom(0,'spawn'); // loadRoom rebuilds enemies + a fresh, inactive boss
-  p.hp=st.maxHp; p.hpTrail=p.hp; p.lux=st.luxMax; sv.draughts=Math.max(sv.draughts,DRAUGHT_START); p.inv=1.6; p.dashT=0; p.attackT=0; p.healT=0; p.vx=0; p.vy=0; p.ghostTrail=[]; p.wallSlide=false; p.wallLock=0; p.wallCoyote=0; p.wallDamp=0; p.wallJumpT=0; p.wallStick=0; p.squashX=1; p.squashY=1; p.buffer=0; p.atkBuf=0;
+  p.hp=st.maxHp; p.hpTrail=p.hp; p.lux=st.luxMax; sv.draughts=Math.max(sv.draughts,DRAUGHT_START); p.inv=1.6; p.dashT=0; p.attackT=0; p.healT=0; p.healChan=-1; p.vx=0; p.vy=0; p.ghostTrail=[]; p.wallSlide=false; p.wallLock=0; p.wallCoyote=0; p.wallDamp=0; p.wallJumpT=0; p.wallStick=0; p.squashX=1; p.squashY=1; p.buffer=0; p.atkBuf=0;
   G.toast=null; G.hitstop=0; G.shake=0; G.fade=1; G.reviveBanner={t:0,burst:false}; A.sfx('checkpoint'); writeSave(); }
 function reviveBurst(){ const p=G.player, cx=p.x+p.w/2, cy=p.y+p.h/2; P.burst(cx,cy,44,'#ffd56a',300,{life:1.0,size:5,glow:true,g:-90,drag:0.95});
   for(let i=0;i<36;i++){ const a=i/36*Math.PI*2; P.add({x:cx+Math.cos(a)*34,y:cy+Math.sin(a)*44,vx:Math.cos(a)*120,vy:Math.sin(a)*120-60,life:0.9,max:0.9,size:4,color:i%2?'#ffd56a':'#ff9a3a',glow:true,drag:0.93}); } }
@@ -263,7 +295,7 @@ function updateEnemy(e,dt){ const p=G.player; const px=p.x+p.w/2, py=p.y+p.h/2, 
          if(e.type==='goblin'){ e.state='lunge'; e.vx=e.face*560; e.vy=-200; } else if(e.type==='stalker'){ e.state='fade'; } else { e.state='strike'; if(e.type==='orc'){ G.shake=8; A.sfx('boom'); P.burst(ex+e.face*50,e.y+e.h,16,'#bfa080',200,{life:0.4,g:500}); } else A.sfx('slash'); } } }
      else if(e.state==='lunge'){ if(e.t>0.45){ e.state='chase'; e.t=0; } }
      else if(e.state==='fade'){ e.vx=0; if(e.t>0.35){ // teleport behind player
-         const nx=px+(p.face>0?-90:90); const tx=Math.floor(nx/TS); if(tx>1&&tx<G.room.w-2){ e.x=nx-e.w/2; e.y=groundY(G.room,tx,Math.max(0,Math.floor(p.y/TS)))-e.h; } e.face=U.sign(px-(e.x+e.w/2))||1; e.state='strike'; e.t=0; A.sfx('dash'); } }
+         const nx=px+(p.face>0?-90:90); const tx=Math.floor(nx/TS); if(tx>1&&tx<G.room.w-2){ const gy=groundY(G.room,tx,Math.max(0,Math.floor(p.y/TS))); if(!dangerAt(nx-e.w/2+3,gy-1)&&!dangerAt(nx+e.w/2-3,gy-1)){ e.x=nx-e.w/2; e.y=gy-e.h; } } e.face=U.sign(px-(e.x+e.w/2))||1; e.state='strike'; e.t=0; A.sfx('dash'); } }
      else if(e.state==='strike'){ e.vx=0; const hb={x:e.face>0?ex:ex-(e.type==='orc'?110:80),y:e.y,w:e.type==='orc'?110:80,h:e.h}; if(e.t<0.15 && U.overlap(hb,p)) hurtPlayer(e.dmg,ex); if(e.t>0.42){ e.state='chase'; e.t=0; } }
      e.walk+=Math.abs(e.vx)*dt/12;
      groundMove(e,dt); break; }
@@ -286,10 +318,18 @@ function updateEnemy(e,dt){ const p=G.player; const px=p.x+p.w/2, py=p.y+p.h/2, 
     if(p.dashT>0 && G.save.abilities.surge){ if(!p.dashHits.has(e)){ p.dashHits.add(e); damageEnemy(e,stats().atk*1.2,p.dashDir); } }
     else hurtPlayer(e.dmg,ex); }
 }
-function groundMove(e,dt){ e.vy=Math.min(MAXFALL,e.vy+GRAV*dt); const vx0=e.vx; e.vx=vx0+e.kb; const r=moveBody(e,dt); e.vx=vx0; e.onGround=r.landed||!!onGroundCheck(e);
-  if(e.state==='patrol'||e.state==='chase'){ const ahead=e.x+e.w/2+e.face*(e.w/2+6); const tx=Math.floor(ahead/TS), ty=Math.floor((e.y+e.h+4)/TS);
-    const spikeAhead=G.room.spikeRects.some(s=>ahead>s.x-8&&ahead<s.x+s.w+8);
-    if(r.hitX || (e.onGround && !solidAt(tx,ty) && !G.room.plankRows[tx+','+ty]) || spikeAhead || Math.abs(e.x-e.homeX)>420){ if(e.state==='patrol'||spikeAhead||(e.onGround&&!solidAt(tx,ty))){ e.face*=-1; e.vx=0; if(e.state==='chase') e.state='patrol'; } } }
+// Is the column under world-x 'px' (feet at footY) lethal or a long drop? Spikes on the landing surface or no floor within 4 tiles.
+function dangerAt(px,footY){ const R=G.room; const tx=Math.floor(px/TS); if(tx<0||tx>=R.w) return true; const ty0=Math.floor((footY+2)/TS);
+  for(let ty=ty0;ty<=ty0+4;ty++){ const top=ty*TS; if(ty>=R.h || R.grid[ty][tx]===1 || R.plankRows[tx+','+ty]){ return R.spikeRects.some(s=>px>s.x-6&&px<s.x+s.w+6&&Math.abs((s.y+s.h)-top)<4); } }
+  return true; }
+function groundMove(e,dt){ e.vy=Math.min(MAXFALL,e.vy+GRAV*dt); const vx0=e.vx; const ox=e.x, oy=e.y; e.vx=vx0+e.kb; const r=moveBody(e,dt); e.vx=vx0; e.onGround=r.landed||!!onGroundCheck(e);
+  // never step, lunge or get knocked into spikes / off a deadly ledge: a leading foot over danger reverts the horizontal move
+  const foot=e.y+e.h, mv=e.x-ox;
+  if(mv!==0){ const lead=mv>0?e.x+e.w-3:e.x+3, leadOld=mv>0?ox+e.w-3:ox+3;
+    if(dangerAt(lead,foot) && !dangerAt(leadOld,oy+e.h)){ e.x=ox; e.kb=0; if(e.state==='lunge'){ e.state='chase'; e.t=0; } if(e.onGround){ e.vx=0; e.face=mv>0?-1:1; if(e.state==='chase') e.state='patrol'; } } }
+  if(e.state==='patrol'||e.state==='chase'){ const ahead=e.x+e.w/2+e.face*(e.w/2+10);
+    if(r.hitX || (e.onGround && dangerAt(ahead,e.y+e.h)) || Math.abs(e.x-e.homeX)>420){ if(e.state==='patrol'||(e.onGround&&dangerAt(ahead,e.y+e.h))){ e.face*=-1; e.vx=0; if(e.state==='chase') e.state='patrol'; } } }
+  if(e.state==='wind' && e.type==='goblin' && e.onGround && dangerAt(e.x+e.w/2+e.face*(e.w/2+60),e.y+e.h)){ e.state='strike'; e.t=0; } // don't lunge toward a pit edge
   if(e.y>G.room.h*TS) e.dead=true; }
 
 // ---------------- BOSSES ----------------
@@ -306,12 +346,19 @@ function killBoss(){ const B=G.boss, sv=G.save; B.dead=true; B.hp=0; G.bossLock=
   G.banner={chapter:'VICTORY',title:B.d.name+' DEFEATED',sub:B.d.unlockText,t:0,dur:4.5,gold:true}; G.player.hp=stats().maxHp; sv.draughts=DRAUGHT_MAX; writeSave();
   A.playMusic(BIOMES[G.room.biome].music);
   if(B.kind==='tyrant'){ setTimeout(()=>{ G.screen='credits'; G.creditsT=0; A.playMusic('title'); },4200); } }
+// TURN-BASED BOSS BATTLE (src/battle.js — a port of the original battle_sys.py)
+const BT=window.BattleSys.create({ c, U, I, A, P, ART, VW, VH,
+  drawBG:(n,fx,fy)=>drawBG(n,fx,fy), obsidian:(x,y,w,h,r)=>obsidian(x,y,w,h,r), keycap:(x,y,l,s)=>keycap(x,y,l,s), diamond:(x,y,s,col)=>diamond(x,y,s,col), raceName:r=>RACES[r].name,
+  onWin(res){ const p=G.player; G.screen='play'; P.list.length=0; G.fade=1; G.boss.active=true; p.lux=res.lux; p.vx=0; p.vy=0; killBoss(); BT.end(); },
+  onLose(){ const p=G.player; G.screen='play'; P.list.length=0; G.bossLock=false; p.hp=0; p.vx=0; p.vy=0; G.fade=0.6; BT.end(); die(); } });
+function startBossBattle(B){ const p=G.player, sv=G.save, st=stats(); if(p.healChan>=0) p.healChan=-1; p.vx=0; p.dashT=0; p.attackT=0; G.bossLock=true; G.eshots=[]; G.hazards=[]; G.toast=null; G.prompt=null; G.cpBanner=null; G.slashes=[];
+  G.screen='battle'; BT.start({ kind:B.kind, d:B.d, hp:p.hp, maxHp:st.maxHp, lux:p.lux, race:sv.race, raceAtk:RACES[sv.race].atk, lv:sv.lv, weapon:sv.weapon, abilities:sv.abilities, bg:BIOMES[G.room.biome].bg }); }
 function activateBoss(){ const B=G.boss; B.active=true; G.bossLock=true; B.state='roar'; B.t=0; A.sfx('roar'); G.shake=14; A.playMusic(B.d.music); G.toast=null; G.bossIntro={t:0,name:B.d.name,title:B.d.title}; }
 function bossShot(x,y,a,spd,o){ G.eshots.push(Object.assign({x,y,vx:Math.cos(a)*spd,vy:Math.sin(a)*spd,r:10,dmg:Math.round(17+G.room.biome*6),life:4,color:'#b04aff'},o||{})); }
 function hazard(o){ G.hazards.push(Object.assign({t:0,tele:0.7,act:0.5,dmg:Math.round(19+G.room.biome*6),hitDone:false},o)); }
 function pick(B,list){ B.cycle=(B.cycle+1+Math.floor(Math.random()*(list.length-1)))%list.length; return list[B.cycle]; }
 function updateBoss(B,dt){ const p=G.player; if(B.dead) return; B.flash=Math.max(0,B.flash-dt);
-  if(!B.active){ if(p.x>6*TS) activateBoss(); else { B.t+=dt; return; } }
+  if(!B.active){ if(p.x>6*TS && G.screen==='play'){ startBossBattle(B); return; } else { B.t+=dt; return; } }
   B.t+=dt; const px=p.x+p.w/2, py=p.y+p.h/2, bx=B.x+B.w/2, by=B.y+B.h/2; const fy=floorY(); const W=G.room.w*TS;
   const thr=B.kind==='tyrant'?[0.66,0.33]:[0.5]; if(B.phase-1<thr.length && B.hp<B.max*thr[B.phase-1]){ B.phase++; B.state='roar'; B.t=0; A.sfx('roar'); G.shake=16; P.burst(bx,by,50,'#ff4a3a',380,{life:0.9,glow:true}); }
   const P2=B.phase>=2, spd=P2?1.25:1; B.lookX=U.clamp((px-bx)/300,-1,1);
@@ -374,7 +421,7 @@ function updatePickups(dt){ const p=G.player, sv=G.save, px=p.x+p.w/2, py=p.y+p.
   for(const k of G.pickups){ k.bob+=dt*3; if(!k.fixed){ k.vy=(k.vy||0)+1400*dt; k.x+=(k.vx||0)*dt; k.y+=k.vy*dt; k.vx*=Math.pow(0.3,dt); const gy=groundY(G.room,U.clamp(Math.floor(k.x/TS),0,G.room.w-1),Math.max(0,Math.floor((k.y-20)/TS)))-10; if(k.y>gy){ k.y=gy; k.vy*=-0.35; if(Math.abs(k.vy)<60) k.vy=0; } k.age=(k.age||0)+dt; }
     const d=U.dist(k.x,k.y,px,py); if((k.fixed||k.age>0.4) && d<150){ k.x+=(px-k.x)*Math.min(1,dt*8); k.y+=(py-k.y)*Math.min(1,dt*8); }
     if(d<32 && (k.fixed||k.age>0.3)){ k.dead=true; if(k.kind==='shard'){ sv.shards++; A.sfx('shard'); floater(px,p.y-10,'+1 Lux Shard','#ffe27a',16); if(k.key) sv.taken[k.key]=true; }
-      else { const h=Math.round(stats().maxHp*0.15); p.hp=Math.min(stats().maxHp,p.hp+h); floater(px,p.y-10,'+'+h,'#7dff9a'); A.sfx('drink'); }
+      else { p.lux=Math.min(stats().luxMax,p.lux+20); floater(px,p.y-10,'+20 Lux','#9ff4ff'); A.sfx('lux'); }
       P.burst(k.x,k.y,10,'#ffe27a',140,{life:0.35,glow:true}); } }
   G.pickups=G.pickups.filter(k=>!k.dead); }
 
@@ -393,7 +440,7 @@ function checkpointTouch(){ const p=G.player, px=p.x+p.w/2, py=p.y+p.h, sv=G.sav
     if(!sv.lit[pr.id]){ sv.lit[pr.id]=true; sv.cp={id:pr.id,room:G.room.id,x:pr.x,y:pr.y}; writeSave(); A.sfx('checkpoint'); G.cpBanner={t:0}; P.burst(pr.x,pr.y-60,46,'#ffc23a',300,{life:0.9,size:5,glow:true,g:-80}); const st=stats(); p.hp=Math.max(p.hp,Math.round(st.maxHp*0.5)); }
     else if(!sv.cp||sv.cp.id!==pr.id){ sv.cp={id:pr.id,room:G.room.id,x:pr.x,y:pr.y}; writeSave(); } } } }
 function doInteract(it){ const sv=G.save, p=G.player, pr=it.pr;
-  if(pr.type==='C'){ const st=stats(); p.hp=st.maxHp; p.lux=st.luxMax; sv.draughts=DRAUGHT_MAX; sv.cp={id:pr.id,room:G.room.id,x:pr.x,y:pr.y}; writeSave(); A.sfx('checkpoint'); G.toast={text:'RESTED — HP, Lux & Draughts restored',t:0,dur:2.4,gold:true};
+  if(pr.type==='C'){ const st=stats(); p.hp=st.maxHp; p.lux=st.luxMax; sv.draughts=DRAUGHT_MAX; sv.cp={id:pr.id,room:G.room.id,x:pr.x,y:pr.y}; writeSave(); A.sfx('checkpoint'); G.toast={text:'RESTED — HP & Lux restored',t:0,dur:2.4,gold:true};
     for(let i=0;i<40;i++){ const a=Math.random()*Math.PI*2; P.add({x:pr.x+Math.cos(a)*40,y:pr.y-60+Math.sin(a)*20,vx:0,vy:-80-Math.random()*80,life:1,max:1,size:4,color:i%2?'#ffd56a':'#ff9a3a',glow:true}); } }
   else if(pr.type==='N'){ G.dialog={name:'Elder Maren',lines:ELDER_LINES,i:0}; }
   else if(pr.type==='K'){ if(sv.weapon>=3) G.dialog={name:'Brann the Smith',lines:['Dawnbreaker is the finest blade I will ever forge. Carry it to the Tyrant\'s throne.'],i:0};
@@ -432,14 +479,18 @@ function step(dt,first){
   // damped camera: smooth forward look-ahead in the facing/moving direction, no snaps
   const p=G.player; const lookT=p.face*80+U.clamp(p.vx*0.1,-40,40); G.cam.look+=(lookT-G.cam.look)*Math.min(1,dt*2.2);
   const tx=U.clamp(p.x+p.w/2-VW/2+G.cam.look,0,Math.max(0,G.room.w*TS-VW)); G.cam.x+=(tx-G.cam.x)*Math.min(1,dt*5.5);
+  // vertical: damped follow with look-ahead in the direction of travel (falls look further down), clamped to the room
+  const lyT=p.onGround?0:U.clamp(p.vy*0.16,-70,170); G.cam.lookY+=(lyT-G.cam.lookY)*Math.min(1,dt*2.5);
+  const ty=camTargetY(G.room,p); const dy=ty-G.cam.y; G.cam.y+=dy*Math.min(1,dt*(Math.abs(dy)>220?8:4.5));
 }
 function frame(dt){
   FI={ jump:I.hit('jump'), attack:I.hit('attack'), dash:I.hit('dash'), lux:I.hit('lux'), heal:I.hit('heal') };
   if(G.banner) G.banner.t+=dt; if(G.toast) G.toast.t+=dt; if(G.reviveBanner){ const rb=G.reviveBanner; rb.t+=dt; if(!rb.burst && rb.t>=0.3 && G.screen==='play'){ rb.burst=true; reviveBurst(); } if(rb.t>2.8) G.reviveBanner=null; } if(G.cpBanner) G.cpBanner.t+=dt; if(G.bossIntro) G.bossIntro.t+=dt;
   for(const f of G.floaters){ f.t+=dt; f.y-=40*dt; f.x+=f.vx*dt; } G.floaters=G.floaters.filter(f=>f.t<1);
-  G.shake=Math.max(0,G.shake-dt*40); G.fade=Math.max(0,G.fade-dt*1.6);
+  G.shake=Math.max(0,G.shake-dt*40); G.fade=Math.max(0,G.fade-dt*1.6); G.luxDeny=Math.max(0,(G.luxDeny||0)-dt);
   if(G.screen==='title'){ G.t+=dt; updateTitleAmb(dt); return; }
   if(G.screen==='credits'){ G.creditsT+=dt; if(G.creditsT>6 && (I.hit('confirm')||I.hit('attack'))) toTitle(); return; }
+  if(G.screen==='battle'){ BT.update(dt); return; }
   if(G.screen==='dead'){ updateDead(dt); return; }
   if(G.screen!=='play') return;
   // menus
@@ -461,13 +512,15 @@ function updatePause(){ if(I.codeHit('ArrowDown')||I.codeHit('KeyS')){ G.pauseSe
   if(I.codeHit('Mouse0')){ const mx=I.mouseX,my=I.mouseY; for(let i=0;i<4;i++){ const y=300+i*62; if(my>y-26&&my<y+26&&mx>390&&mx<890){ G.pauseSel=i; if(i===0) G.paused=false; if(i===3){ G.paused=false; toTitle(); } if(i===1||i===2){ const v=U.clamp((mx-640)/220,0,1); if(i===1) A.musicVol=v; else A.sfxVol=v; A.saveVol(); } } } } }
 
 // ---------------- RENDER ----------------
-function drawBG(name,camFrac){ const im=IMG[name]; if(im&&im.complete&&im.naturalWidth){ const s=1.14; const w=VW*s, h=VH*s; c.drawImage(im,-(w-VW)*camFrac,-(h-VH)*0.5,w,h); } else { c.fillStyle='#101014'; c.fillRect(0,0,VW,VH); } }
+function drawBG(name,camFrac,camFracY){ const im=IMG[name]; if(im&&im.complete&&im.naturalWidth){ const s=1.14; const w=VW*s, h=VH*s; c.drawImage(im,-(w-VW)*camFrac,-(h-VH)*(camFracY==null?0.5:camFracY),w,h); } else { c.fillStyle='#101014'; c.fillRect(0,0,VW,VH); } }
 function render(){
   c.setTransform(K,0,0,K,0,0); c.imageSmoothingEnabled=true; c.imageSmoothingQuality='high';
   if(G.screen==='title'){ drawTitleBG(); return; }
   if(!G.room){ c.fillStyle='#000'; c.fillRect(0,0,VW,VH); return; }
-  const R=G.room, bio=BIOMES[R.biome]; const maxCam=Math.max(1,R.w*TS-VW);
-  drawBG(bio.bg,G.cam.x/maxCam);
+  if(G.screen==='battle'){ BT.render(); return; }
+  const R=G.room, bio=BIOMES[R.biome]; const maxCam=Math.max(1,R.w*TS-VW), maxCamY=R.h*TS-VH;
+  drawBG(bio.bg,G.cam.x/maxCam,maxCamY>0?0.15+0.7*G.cam.y/maxCamY:0.5);
+  if(maxCamY>0){ const dk=G.cam.y/maxCamY; c.fillStyle='rgba(0,0,0,'+(0.28*dk)+')'; c.fillRect(0,0,VW,VH); }
   const dg=c.createLinearGradient(0,0,0,VH); dg.addColorStop(0,'rgba(0,0,0,0.15)'); dg.addColorStop(1,'rgba(0,0,0,0.45)'); c.fillStyle=dg; c.fillRect(0,0,VW,VH);
   drawAmbient();
   const sx=(Math.random()-0.5)*G.shake, sy=(Math.random()-0.5)*G.shake; const cx=Math.round((G.cam.x-sx)*K)/K, cy=Math.round((G.cam.y-sy)*K)/K;
@@ -483,7 +536,7 @@ function render(){
   else if(R.boss && G.save.bosses[R.boss]===undefined && G.boss && !G.boss.active){ }
   if(R.boss && !G.save.bosses[R.boss] && !G.bossLock){ const bx=R.w*TS; c.save(); c.globalCompositeOperation='lighter'; c.fillStyle='rgba(180,90,255,'+(0.25+0.1*Math.sin(t*4))+')'; c.fillRect(bx-20,0,20,R.h*TS); c.restore(); }
   // pickups
-  for(const k of G.pickups){ const y=k.y+(k.fixed?Math.sin(k.bob)*5:0); if(k.kind==='shard') drawShard(k.x,y,t); else { c.save(); c.globalCompositeOperation='lighter'; c.fillStyle='rgba(120,255,150,0.6)'; c.beginPath(); c.arc(k.x,y,10,0,7); c.fill(); c.restore(); } }
+  for(const k of G.pickups){ const y=k.y+(k.fixed?Math.sin(k.bob)*5:0); if(k.kind==='shard') drawShard(k.x,y,t); else { c.save(); c.globalCompositeOperation='lighter'; c.fillStyle='rgba(120,230,255,0.65)'; c.beginPath(); c.arc(k.x,y,10,0,7); c.fill(); c.fillStyle='rgba(255,255,255,0.8)'; c.beginPath(); c.arc(k.x,y,4,0,7); c.fill(); c.restore(); } }
   // hazards (behind actors)
   for(const h of G.hazards) drawHazard(h,t);
   for(const e of G.enemies) ART.enemy(c,e,t);
@@ -499,7 +552,14 @@ function render(){
   if(p.wallSlide){ const wx=p.wallDir>0?p.x+p.w:p.x; c.save(); c.globalCompositeOperation='lighter'; const sg=c.createLinearGradient(0,p.y-10,0,p.y+p.h); sg.addColorStop(0,'rgba(255,200,120,0)'); sg.addColorStop(0.6,'rgba(255,215,150,'+(0.35+0.15*Math.sin(G.t*30))+')'); sg.addColorStop(1,'rgba(255,240,200,0.1)'); c.fillStyle=sg; c.fillRect(wx-(p.wallDir>0?4:0),p.y-10,4,p.h+6);
     for(let i=0;i<4;i++){ const yy=p.y+p.h*0.35+((G.t*260+i*23)%(p.h*0.6)); c.fillStyle='rgba(255,230,170,'+(0.5-i*0.1)+')'; c.fillRect(wx-(p.wallDir>0?2:0)-1,yy,2,8); } c.restore(); }
   drawFx();
-  if(p.healT>0){ c.save(); c.globalCompositeOperation='lighter'; c.strokeStyle='rgba(120,255,150,'+p.healT+')'; c.lineWidth=3; c.beginPath(); c.ellipse(p.x+p.w/2,p.y+p.h-4,30+(0.6-p.healT)*40,8,0,0,7); c.stroke(); c.restore(); }
+  if(p.healChan>=0){ const k=U.clamp(p.healChan/HEAL_CHAN,0,1), hx=p.x+p.w/2, hy=p.y+p.h*0.5; c.save(); c.globalCompositeOperation='lighter';
+    const rg=c.createRadialGradient(hx,hy,0,hx,hy,90); rg.addColorStop(0,'rgba(255,214,110,'+(0.18+0.25*k)+')'); rg.addColorStop(1,'rgba(255,140,40,0)'); c.fillStyle=rg; c.beginPath(); c.arc(hx,hy,90,0,7); c.fill();
+    c.strokeStyle='rgba(255,220,140,0.25)'; c.lineWidth=5; c.beginPath(); c.arc(hx,hy,62,0,7); c.stroke();
+    c.strokeStyle='rgba(255,226,140,0.95)'; c.lineWidth=5; c.lineCap='round'; c.beginPath(); c.arc(hx,hy,62,-Math.PI/2,-Math.PI/2+Math.PI*2*k); c.stroke();
+    const ea=-Math.PI/2+Math.PI*2*k; c.fillStyle='#fff6d0'; c.beginPath(); c.arc(hx+Math.cos(ea)*62,hy+Math.sin(ea)*62,5,0,7); c.fill();
+    c.strokeStyle='rgba(255,200,120,'+(0.35*(1-k))+')'; c.lineWidth=2; c.beginPath(); c.ellipse(hx,p.y+p.h-2,40-k*14,9-k*3,0,0,7); c.stroke(); c.restore();
+    c.save(); c.font='800 13px Lato, sans-serif'; c.textAlign='center'; c.lineWidth=3; c.strokeStyle='rgba(0,0,0,0.8)'; const lbl='FOCUSING  '+(HEAL_CHAN-p.healChan).toFixed(1)+'s'; c.strokeText(lbl,hx,p.y-30); c.fillStyle='#ffe7a0'; c.fillText(lbl,hx,p.y-30); c.restore(); }
+  if(p.healT>0){ c.save(); c.globalCompositeOperation='lighter'; c.strokeStyle='rgba(255,220,130,'+p.healT+')'; c.lineWidth=3; c.beginPath(); c.ellipse(p.x+p.w/2,p.y+p.h-4,30+(0.6-p.healT)*40,8,0,0,7); c.stroke(); c.restore(); }
   for(const s of G.slashes) drawSlash(s,p);
   for(const s of G.shots) drawShot(s,t);
   for(const s of G.eshots) ART.enemyBolt(c,s,t);
@@ -603,7 +663,7 @@ function vial(x,y,full,t){ c.save(); c.translate(x,y); c.beginPath(); c.moveTo(-
     c.save(); c.globalCompositeOperation='lighter'; c.fillStyle='rgba(255,170,60,0.25)'; c.beginPath(); c.arc(0,4,12,0,7); c.fill(); c.restore(); }
   c.strokeStyle=full?'#ffe2a8':'rgba(200,190,170,0.45)'; c.lineWidth=1.5; c.stroke(); c.fillStyle='#6a4a2a'; c.fillRect(-3.5,-14,7,3); c.restore(); }
 function drawHUD(){ const sv=G.save, p=G.player, st=stats(), t=G.t;
-  const X=18, Y=16, W=388, H=100; obsidian(X,Y,W,H,16);
+  const X=18, Y=16, W=440, H=100; obsidian(X,Y,W,H,16);
   // ember soul orb: level inside, XP as a ring
   const ox=X+50, oy=Y+H/2, xpf=U.clamp(sv.xp/xpNeed(sv.lv),0,1);
   c.save(); c.beginPath(); c.arc(ox,oy,36,0,7); c.fillStyle='#0b090d'; c.fill(); c.strokeStyle='rgba(255,220,150,0.18)'; c.lineWidth=4; c.beginPath(); c.arc(ox,oy,38,0,7); c.stroke();
@@ -618,13 +678,18 @@ function drawHUD(){ const sv=G.save, p=G.player, st=stats(), t=G.t;
   if(hf>0){ const g=c.createLinearGradient(0,Y+18,0,Y+34); g.addColorStop(0,'#ff6a5a'); g.addColorStop(0.5,'#d11e2a'); g.addColorStop(1,'#7a0c14'); c.fillStyle=g; U.rr(c,bx,Y+18,Math.max(6,bw*hf),16,5); c.fill(); c.fillStyle='rgba(255,255,255,0.28)'; U.rr(c,bx+3,Y+19.5,Math.max(0,bw*hf-6),4,2); c.fill(); }
   c.font='700 12px Lato, sans-serif'; c.textAlign='right'; c.lineWidth=3; c.strokeStyle='rgba(0,0,0,0.85)'; const ht=Math.ceil(p.hp)+' / '+st.maxHp; c.strokeText(ht,bx+bw-6,Y+30); c.fillStyle='#fff'; c.fillText(ht,bx+bw-6,Y+30);
   c.textAlign='left'; c.strokeText('HP',bx+6,Y+30); c.fillStyle='#ffd0c8'; c.fillText('HP',bx+6,Y+30);
-  // Lux
-  const lf=U.clamp(p.lux/st.luxMax,0,1), lw=bw*0.78; c.fillStyle='#08060a'; U.rr(c,bx-2,Y+42,lw+4,11,5); c.fill();
-  if(lf>0){ const g=c.createLinearGradient(bx,0,bx+lw,0); g.addColorStop(0,'#3ab8ff'); g.addColorStop(0.7,'#9ff4ff'); g.addColorStop(1,'#ffe8a0'); c.fillStyle=g; U.rr(c,bx,Y+44,Math.max(5,lw*lf),7,3.5); c.fill(); if(p.lux>=22){ c.save(); c.globalCompositeOperation='lighter'; c.fillStyle='rgba(140,240,255,'+(0.10+0.08*Math.sin(t*5))+')'; U.rr(c,bx-2,Y+41,lw*lf+4,13,6); c.fill(); c.restore(); } }
-  c.font='700 10px Lato, sans-serif'; c.fillStyle='#9fefff'; c.fillText('LUX',bx+lw+8,Y+51); keycap(bx+lw+34,Y+47,'F',11);
-  // draughts, shards, blade
-  const ry=Y+76; for(let i=0;i<DRAUGHT_MAX;i++) vial(bx+10+i*24,ry,i<sv.draughts,t); keycap(bx+76,ry,'Q',12);
-  drawShardIcon(bx+118,ry); c.font='800 16px Cinzel, serif'; c.fillStyle='#ffe7a0'; c.textAlign='left'; c.fillText(String(sv.shards),bx+130,ry+6);
+  // Lux — one shared pool for Lux Bolt [F] and Focus Heal [Q] (30 each); ticks mark every 30
+  const lf=U.clamp(p.lux/st.luxMax,0,1), lw=bw; const ly=Y+44; c.fillStyle='#08060a'; U.rr(c,bx-2,ly-2,lw+4,14,6); c.fill();
+  if(lf>0){ const g=c.createLinearGradient(bx,0,bx+lw,0); g.addColorStop(0,'#3ab8ff'); g.addColorStop(0.7,'#9ff4ff'); g.addColorStop(1,'#ffe8a0'); c.fillStyle=g; U.rr(c,bx,ly,Math.max(5,lw*lf),10,4); c.fill(); if(p.lux>=LUX_COST){ c.save(); c.globalCompositeOperation='lighter'; c.fillStyle='rgba(140,240,255,'+(0.10+0.08*Math.sin(t*5))+')'; U.rr(c,bx-2,ly-3,lw*lf+4,16,6); c.fill(); c.restore(); } }
+  if(p.healChan>=0){ const k=U.clamp(p.healChan/HEAL_CHAN,0,1); const x0=bx+lw*Math.max(0,p.lux-LUX_COST)/100, x1=bx+lw*lf; c.save(); c.globalCompositeOperation='lighter'; c.fillStyle='rgba(255,214,110,'+(0.35+0.35*Math.sin(t*14))+')'; U.rr(c,x0,ly-3,Math.max(4,x1-x0),16,5); c.fill(); c.restore(); c.fillStyle='rgba(255,230,160,0.9)'; c.fillRect(x0,ly+10,(x1-x0)*k,3); }
+  if(G.luxDeny>0){ c.save(); c.globalCompositeOperation='lighter'; c.fillStyle='rgba(255,80,60,'+G.luxDeny+')'; U.rr(c,bx-4,ly-4,lw+8,18,7); c.fill(); c.restore(); }
+  for(const k of [30,60]){ const tx=bx+lw*k/100; c.fillStyle=p.lux>=k?'rgba(255,255,255,0.85)':'rgba(255,255,255,0.22)'; c.fillRect(tx-1,ly-3,2,16); }
+  c.font='700 10px Lato, sans-serif'; c.textAlign='right'; c.lineWidth=3; c.strokeStyle='rgba(0,0,0,0.85)'; const ltx='LUX '+Math.floor(p.lux)+' / 100'; c.strokeText(ltx,bx+lw-6,ly+8.5); c.fillStyle='#eafcff'; c.fillText(ltx,bx+lw-6,ly+8.5); c.textAlign='left';
+  // skill pills: both spend the same 30 Lux
+  const ry=Y+76; const ok=p.lux>=LUX_COST;
+  const skill=(x,key,label,col)=>{ c.save(); c.globalAlpha=ok?1:0.45; keycap(x+9,ry,key,12); c.font='700 11px Lato, sans-serif'; c.textAlign='left'; c.fillStyle=col; c.fillText(label,x+22,ry+4); c.restore(); };
+  skill(bx,'F','Bolt 30','#9ff4ff'); skill(bx+66,'Q',p.healChan>=0?'Healing…':'Heal 30','#ffe7a0');
+  drawShardIcon(bx+150,ry); c.font='800 16px Cinzel, serif'; c.fillStyle='#ffe7a0'; c.textAlign='left'; c.fillText(String(sv.shards),bx+162,ry+6);
   c.font='700 11px Lato, sans-serif'; c.fillStyle=sv.weapon===3?'#ffd56a':'rgba(230,226,216,0.8)'; c.textAlign='right'; c.fillText(ART.SWORDS[sv.weapon].name.toUpperCase()+' · ATK '+st.atk,bx+bw,ry+5);
   // abilities
   const ab=[['djump','Double Jump'],['nova','Astral Nova'],['surge','Dash Surge']]; let ax=X+4; c.font='700 11px Lato, sans-serif'; c.textAlign='left';
@@ -674,7 +739,7 @@ function drawPause(){ c.fillStyle='rgba(6,5,10,0.82)'; c.fillRect(0,0,VW,VH); c.
     if(i===1||i===2){ c.textAlign='left'; c.fillText(it,410,y+8); const v=i===1?A.musicVol:A.sfxVol; bar(640,y-6,220,12,v,null,['#ffe08a','#c89030']); }
     else { c.textAlign='center'; c.fillText(it,VW/2,y+8); } });
   c.textAlign='center'; c.font='600 15px Lato, sans-serif'; c.fillStyle='#cfc4b0';
-  ['Move [A] [D]    Jump [Space] / [W]  (hold = higher)    Drop through planks [S] + [Space]','Wall Slide: hold into a wall while falling    Wall Jump: [Space] while sliding','Attack [J] / [Click]  ([W] up · [S] air pogo)    Dash [Shift]    Lux Bolt [F]    Draught [Q]    Interact [E]    Map [M]'].forEach((l,i)=>richText(l,VW/2,166+i*34,'600 15px Lato, sans-serif','#e8dcc6',13,'center'));
+  ['Move [A] [D]    Jump [Space] / [W]  (hold = higher)    Drop through planks [S] + [Space]','Wall Slide: hold into a wall while falling    Wall Jump: [Space] while sliding','Attack [J] / [Click]  ([W] up · [S] air pogo)    Dash [Shift]    Interact [E]    Map [M]','Lux Bolt [F] (30 Lux)    Focus Heal [Q]: stand still 1.5s (30 Lux)    Spikes kill instantly'].forEach((l,i)=>richText(l,VW/2,166+i*34,'600 15px Lato, sans-serif','#e8dcc6',13,'center'));
   c.fillText('↑ ↓ select · ← → adjust · Enter confirm',VW/2,VH-40); }
 function drawDead(){ const t=G.deadT; const a=U.clamp(t/0.6,0,1), e=a*a*(3-2*a); c.save();
   const vg=c.createRadialGradient(VW/2,VH/2,VH*0.1,VW/2,VH/2,VH*0.9); vg.addColorStop(0,'rgba(40,0,0,'+(0.32*e)+')'); vg.addColorStop(1,'rgba(6,0,0,'+(0.9*e)+')'); c.fillStyle=vg; c.fillRect(0,0,VW,VH);
@@ -717,19 +782,62 @@ window.addEventListener('keydown',e=>{ if(G.screen!=='title') return; const m={D
 Object.defineProperty(window,'__ASHOON_DEBUG__',{ configurable:false, get(){ const p=G.player, sv=G.save; const st=sv?stats():null;
   return Object.freeze({ screen:G.screen, roomId:G.room?G.room.id:null, roomIndex:G.room?G.room.idx:-1, roomCount:ROOMS.length, biome:G.room?BIOMES[G.room.biome].id:null, paused:G.paused, map:G.map, dialog:!!G.dialog,
     player:p&&sv?Object.freeze({x:p.x,y:p.y,vx:p.vx,vy:p.vy,onGround:p.onGround,hp:p.hp,maxHp:st.maxHp,lux:p.lux,lv:sv.lv,xp:sv.xp,draughts:sv.draughts,shards:sv.shards,dashing:p.dashT>0,attacking:p.attackT>0,face:p.face,weapon:sv.weapon,race:sv.race,wallSlide:!!p.wallSlide,wallDir:p.wallDir||0,wallCoyote:p.wallCoyote||0,wallLock:p.wallLock||0,wallDamp:p.wallDamp||0,wallJumpT:p.wallJumpT||0,squashX:p.squashX,squashY:p.squashY,canDouble:p.canDouble,inv:p.inv}):null,
-    signs:G.props.filter(pr=>pr.type==='S'||pr.type==='L').map(pr=>({type:pr.type,id:pr.sign||'lore',x:pr.x,y:pr.y,reveal:pr.reveal||0})), signCards:(G._signDrawn||[]).map(s=>({title:s.title,lines:s.lines,x:s.x,y:s.y,alpha:s.alpha})), plaque:G.dialog&&G.dialog.plaque?G.dialog.plaque.title:null, sprites:ART.spritesReady?ART.spritesReady():false, camX:G.cam.x,
+    signs:G.props.filter(pr=>pr.type==='S'||pr.type==='L').map(pr=>({type:pr.type,id:pr.sign||'lore',x:pr.x,y:pr.y,reveal:pr.reveal||0})), signCards:(G._signDrawn||[]).map(s=>({title:s.title,lines:s.lines,x:s.x,y:s.y,alpha:s.alpha})), plaque:G.dialog&&G.dialog.plaque?G.dialog.plaque.title:null, sprites:ART.spritesReady?ART.spritesReady():false, camX:G.cam.x, camY:G.cam.y, roomHeight:G.room?G.room.h*TS:0, healChan:G.player?G.player.healChan:-1, battle:BT.debug(), lastHeal:G.lastHeal||null,
     death:Object.freeze({dead:G.screen==='dead',deadT:G.deadT,reviving:!!G.reviving,reviveBannerT:G.reviveBanner?G.reviveBanner.t:null}),
     checkpoint:sv&&sv.cp?Object.freeze(Object.assign({},sv.cp)):null, litCount:sv?Object.keys(sv.lit).length:0, abilities:sv?Object.assign({},sv.abilities):null,
     enemies:G.enemies.map(e=>({type:e.type,x:e.x,y:e.y,hp:e.hp})), shots:G.shots.length, boss:G.boss?{kind:G.boss.kind,hp:G.boss.hp,max:G.boss.max,active:G.boss.active,dead:G.boss.dead,phase:G.boss.phase}:null,
     roomWidth:G.room?G.room.w*TS:0, prompt:G.prompt?G.prompt.label:null }); } });
-function reach(i){ const R=roomData(i); const H=R.h; const spikeCols=new Set(); for(const sp of (R.spec.spikes||[])) for(let x=sp[0];x<=sp[1];x++) spikeCols.add(x);
-  const stand=(x,f)=>{ if(x<0||x>=R.w||f<2||f>H-1) return false; if(R.grid[f-1][x]||R.grid[f-2][x]) return false; if(R.plankRows[x+','+f]) return true; return R.grid[f][x]===1 && !(spikeCols.has(x)&&R.surf[x]===f); };
-  const sx=R.ents.find(e=>e[0]==='P')[1]; const start=[sx,R.surf[sx]]; const seen=new Set([start.join()]); const q=[start]; let maxX=sx;
-  while(q.length){ const [x,f]=q.shift(); if(x>maxX) maxX=x; for(let dx=-6;dx<=6;dx++) for(let df=-3;df<=12;df++){ const nx=x+dx, nf=f+df; if(df<0&&Math.abs(dx)>5) continue; if(df>=0&&Math.abs(dx)>6) continue; if(!stand(nx,nf)) continue; const k=nx+','+nf; if(!seen.has(k)){ seen.add(k); q.push([nx,nf]); } } }
-  return { room:R.id, startX:sx, maxX, width:R.w, exitReachable:maxX>=R.w-1, standCells:seen.size }; }
-window.__ASHOON_TEST__ = { gotoRoom(i,tx){ if(!G.save) startGame(newSave('human')); loadRoom(i, tx!=null?{x:tx*TS+TS/2,y:groundY(roomData(i),tx)}:'spawn'); G.banner=null; G.toast=null; return G.room.id; },
-  reach, rooms(){ return ROOMS.map((r,i)=>({i,id:r.id,biome:BIOMES[r.biome].id,w:r.w})); }, god(on){ window.__ASHOON_GOD__=!!on; }, hurtBoss(n){ if(G.boss){ if(!G.boss.active) activateBoss(); G.boss.hp=Math.max(1,G.boss.hp-n); } },
+// Reachability BFS over standable cells (feet row f = solid/plank tile row with 2 clear rows above). Jumps rise up to 3 rows
+// (5 once Double Jump is unlocked by beating Thornmaw), span up to 6 columns, need a clear body path, and never land on spikes.
+function reach(i){ const R=roomData(i), H=R.h, W=R.w; const bossIdx=ROOMS.findIndex(r=>r.boss==='thornmaw'); const dj=i>bossIdx;
+  const solid=(x,y)=> y>=H ? true : (y<0||x<0||x>=W) ? false : R.grid[y][x]===1; const clear=(x,y)=>!solid(x,y);
+  const spiked=(x,f)=>R.spikesW.some(s=>x*TS>=s.x-1 && x*TS<s.x+s.w-1 && Math.abs(s.y-f*TS)<2);
+  const stand=(x,f)=> x>=0&&x<W&&f>=2&&f<=H && clear(x,f-1)&&clear(x,f-2) && (solid(x,f)||!!R.plankRows[x+','+f]) && !spiked(x,f);
+  const rise=dj?5:3; const pe=R.ents.find(e=>e[0]==='P'); const sx=pe[1], sf=pe[2]!=null?pe[2]+1:R.surf[sx];
+  const start=[sx,sf]; const seen=new Set([start.join()]); const q=[start]; let maxX=sx, minY=sf;
+  while(q.length){ const [x,f]=q.shift(); if(x>maxX) maxX=x; if(f<minY) minY=f;
+    for(let dx=-6;dx<=6;dx++) for(let df=-rise;df<=H;df++){ const nx=x+dx, nf=f+df; if(!stand(nx,nf)) continue; const k=nx+','+nf; if(seen.has(k)) continue;
+      let ok=true; const s=Math.sign(dx), adx=Math.abs(dx);
+      // headroom: a long jump needs open rows above the head along its arc (low ceilings cut the jump short)
+      const head=(rows)=>{ const top=Math.min(f,nf)-2; for(let ix=x;;ix+=s){ for(let k=1;k<=rows;k++) if(!clear(ix,top-k)) return false; if(ix===nx||s===0) break; } return true; };
+      if(df<0){ if(adx>5) continue; for(let y=nf-2;y<=f-3;y++) if(!clear(x,y)){ ok=false; break; } if(ok) for(let ix=x+s;ix!==nx && s!==0;ix+=s){ if(!clear(ix,nf-1)||!clear(ix,nf-2)){ ok=false; break; } }
+        if(ok && !head(adx<=2?0:adx<=3?1:2)) ok=false; }
+      else { for(let ix=x+s;ix!==nx && s!==0;ix+=s){ if(!clear(ix,f-1)||!clear(ix,f-2)){ ok=false; break; } } if(ok && dx!==0){ for(let y=f-2;y<=nf-1;y++) if(!clear(nx,y)){ ok=false; break; } } if(dx===0 && df>0) ok=false;
+        const walkOff=adx<=1+Math.floor(Math.sqrt(df)*1.1); // just running off the edge and falling
+        if(ok && !walkOff && !head(adx<=3?1:adx<=4?2:3)) ok=false; }
+      if(!ok) continue; seen.add(k); q.push([nx,nf]); } }
+  const exitRows=[...seen].map(k=>k.split(',').map(Number)).filter(([x])=>x>=W-1).map(([,f])=>f); return { room:R.id, startX:sx, maxX, width:W, height:H, tall:H*TS>VH, topReached:minY, exitReachable:maxX>=W-1, exitRows:[...new Set(exitRows)], entryR:R.entryR, standCells:seen.size }; }
+// PHYSICS reachability: from every standable cell, simulate the real player controller (same constants + moveBody collision)
+// for run-off / full jump / short hop with several air-control timings, both directions, from the cell centre and both edges.
+// No double jump, no wall-jumps, no dash — strictly harder than the real game. A landing in spikes is a death (discarded).
+function reachSim(i){ if(!G.room||G.room.idx!==i) loadRoom(i,'spawn'); const R=G.room, H=R.h, W=R.w; G.simOpen=true;
+  const solid=(x,y)=> y>=H ? true : (y<0||x<0||x>=W) ? false : R.grid[y][x]===1;
+  const stand=(x,f)=> x>=0&&x<W&&f>=2&&f<=H && !solid(x,f-1)&&!solid(x,f-2) && (solid(x,f)||!!R.plankRows[x+','+f]);
+  const pe=R.ents.find(e=>e[0]==='P'); const start=[pe[1], pe[2]!=null?pe[2]+1:R.surf[pe[1]]];
+  const seen=new Set([start.join()]); const q=[start]; let exit=false, maxX=start[0], minF=start[1]; const dt=1/120;
+  function run(x0,f,dir,jump,hold){ const b={x:x0,y:f*TS-80,w:28,h:80,vx:0,vy:0}; let air=false, held=jump>0, t=0;
+    if(jump>0) b.vy=-JUMP_V;
+    while(t<2.6){ t+=dt; const d=t<hold?dir:0; const onG=!!onGroundCheck(b) && b.vy>=0;
+      const acc=onG?ACC:AIR_ACC; if(d) b.vx+=U.clamp(d*RUN-b.vx,-acc*dt,acc*dt); else { const fr=onG?FRICT:FRICT*0.5; b.vx-=U.clamp(b.vx,-fr*dt,fr*dt); }
+      if(held && jump===2 && t>0.1 && b.vy<0){ b.vy*=0.5; held=false; } if(b.vy>=0) held=false;
+      const apex=held&&Math.abs(b.vy)<140?0.6:1; b.vy=Math.min(MAXFALL,b.vy+GRAV*dt*(b.vy>0?1.15:1)*apex);
+      const r=moveBody(b,dt,{}); if(b.x+b.w>W*TS-1) return 'exit';
+      if(R.spikeRects.some(s=>U.overlap(b,s))) return null; if(b.y>H*TS) return null;
+      if(!r.landed) air=true; else if(air||jump>0&&t>0.05){ return [Math.floor((b.x+b.w/2)/TS), Math.round((b.y+b.h)/TS)]; } }
+    return null; }
+  while(q.length){ const [x,f]=q.shift(); if(x>maxX) maxX=x; if(f<minF) minF=f; const out=[];
+    for(const nx of [x-1,x+1]) if(stand(nx,f)) out.push([nx,f]);
+    for(const off of [TS/2-14, 1, TS-29]) for(const dir of [-1,1]) for(const jump of [0,1,2]) for(const hold of [9,0.12,0.25,0.4]){
+      if(jump===0 && hold<0.3) continue; const r=run(x*TS+off,f,dir,jump,hold); if(r==='exit'){ exit=true; continue; } if(r) out.push(r); }
+    for(const c of out){ const k=c.join(); if(!seen.has(k) && stand(c[0],c[1])){ seen.add(k); q.push(c); } } }
+  G.simOpen=false; return { room:R.id, width:W, height:H, tall:H*TS>VH, startCell:start, cells:seen.size, maxX, topReached:minF, exitReachable:exit }; }
+window.__ASHOON_TEST__ = { gotoRoom(i,tx){ if(!G.save) startGame(newSave('human')); loadRoom(i, tx!=null?{x:tx*TS+TS/2,y:roomData(i).surf[tx]*TS}:'spawn'); G.banner=null; G.toast=null; return G.room.id; },
+  reach: reachSim, reachSim, reachGrid: reach, rooms(){ return ROOMS.map((r,i)=>({i,id:r.id,biome:BIOMES[r.biome].id,w:r.w})); }, god(on){ window.__ASHOON_GOD__=!!on; }, hurtBoss(n){ if(G.boss){ if(!G.boss.active) activateBoss(); G.boss.hp=Math.max(1,G.boss.hp-n); } },
   activateBoss(){ if(G.boss&&!G.boss.active) activateBoss(); }, kill(){ G.player.hp=0; die(); }, ahead(px){ const R=G.room, p=G.player; const cx=p.x+p.w/2; const here=Math.floor(cx/TS); const a=Math.floor((cx+p.face*px)/TS); const ok=a>=0&&a<R.w; const sp=R.spikeRects.some(r=>cx+p.face*px>r.x-10&&cx+p.face*px<r.x+r.w+10); return {here:R.surf[U.clamp(here,0,R.w-1)], ahead:ok?R.surf[a]:R.surf[here], spike:sp}; }, killBoss(){ if(G.boss&&!G.boss.dead){ if(!G.boss.active) activateBoss(); damageBoss(999999,1); } }, setPlayer(o){ Object.assign(G.player,o); }, unlockAll(){ Object.assign(G.save.abilities,{djump:true,nova:true,surge:true}); }, clearBanners(){ G.banner=null; G.toast=null; G.cpBanner=null; G.bossIntro=null; },
+  battle:{ state:()=>BT.debug(), act:(n)=>BT.act(n), win:()=>BT.forceWin(), lose:()=>BT.forceLose(), setBossHp:(v)=>BT.setBossHp(v), setLux:(v)=>BT.setLux(v), setHp:(v)=>BT.setHp(v),
+    start(){ if(G.boss&&!G.boss.dead&&G.screen==='play') startBossBattle(G.boss); return G.screen; } },
+  roomInfo(){ const R=G.room; return { id:R.id, w:R.w, h:R.h, ldtk:R.ldtk, entryL:R.entryL, entryR:R.entryR, spikes:R.spikesW.map(s=>({x0:s.x/TS,x1:(s.x+s.w)/TS-1,row:s.y/TS})) }; },
+  placeAt(tx,row){ const p=G.player; p.x=tx*TS+TS/2-p.w/2; p.y=row*TS-p.h; p.vx=0; p.vy=0; },
   nan(){ const p=G.player; return [p.x,p.y,p.vx,p.vy,p.hp].some(v=>!Number.isFinite(v)); } };
 
 // ---------------- MAIN LOOP ----------------
